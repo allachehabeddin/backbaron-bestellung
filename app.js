@@ -10,7 +10,7 @@ import { firebaseConfig } from "./firebase-config.js";
 
 const $ = s => document.querySelector(s);
 const ORDER = ["FSI", "Polat", "Best", "Selgros"];
-const APP_VERSION = "7";   // shown under the title, so it is clear the phone runs the latest version
+const APP_VERSION = "8";   // shown under the title, so it is clear the phone runs the latest version
 
 // First-run defaults (written once when the database is empty). Real letterheads and phone numbers live only
 // in Firestore (companies/<name>), behind sign-in, so nothing private is served with the page.
@@ -31,7 +31,7 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
 
-const S = { user: null, catalog: {}, companies: {}, drafts: {}, orders: [], cur: null, q: "", onlyPicked: false, lief: "", test: null };
+const S = { user: null, catalog: {}, companies: {}, drafts: {}, orders: [], cur: null, q: "", onlyPicked: false, lief: "", test: null, sorting: false };
 const itemKey = it => it.code ? "c:" + it.code : "n:" + it.name;
 const pad = n => String(n).padStart(2, "0");
 const deDate = iso => { if (!iso) return ""; const [y, m, d] = iso.split("-"); return d + "." + m + "." + y; };
@@ -68,6 +68,17 @@ function companies() {
   return ORDER.filter(n => names.includes(n)).concat(names.filter(n => !ORDER.includes(n)).sort());
 }
 const qtyOf = co => (S.drafts[co] && S.drafts[co].qty) || {};
+
+// The order Alaa arranged by hand (companies/<name>.order, shared by all three users). Items not in it yet,
+// such as ones just added to the Excel file, follow at the end in the file's order.
+function sortedItems(co) {
+  const items = (S.catalog[co] && S.catalog[co].items) || [];
+  const order = (S.companies[co] && S.companies[co].order) || [];
+  if (!order.length) return items;
+  const pos = new Map(order.map((k, i) => [k, i]));
+  const placed = items.filter(it => pos.has(itemKey(it))).sort((a, b) => pos.get(itemKey(a)) - pos.get(itemKey(b)));
+  return placed.concat(items.filter(it => !pos.has(itemKey(it))));
+}
 const pickedCount = co => Object.values(qtyOf(co)).filter(v => v > 0).length;
 
 function renderTabs() {
@@ -79,7 +90,7 @@ function renderTabs() {
     b.append(co);
     const n = pickedCount(co);
     if (n) { const s = document.createElement("span"); s.className = "n"; s.textContent = n; b.append(s); }
-    b.onclick = () => { S.cur = co; S.q = ""; $("#q").value = ""; render(); };
+    b.onclick = () => { S.cur = co; S.q = ""; $("#q").value = ""; S.sorting = false; render(); };
     tabs.append(b);
   }
 }
@@ -88,10 +99,11 @@ const norm = s => (s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "
 
 function renderList() {
   const list = $("#list"); list.textContent = "";
-  const items = (S.catalog[S.cur] && S.catalog[S.cur].items) || [];
+  const items = sortedItems(S.cur);
   const qty = qtyOf(S.cur);
-  const words = norm(S.q).split(/\s+/).filter(Boolean);
+  const words = S.sorting ? [] : norm(S.q).split(/\s+/).filter(Boolean);
   const shown = items.filter(it => {
+    if (S.sorting) return true;   // arranging works on the whole list, so a filter can't hide a neighbour
     if (S.onlyPicked && !(qty[itemKey(it)] > 0)) return false;
     const hay = norm(it.code + " " + it.name + " " + it.unit);
     return words.every(w => hay.includes(w));
@@ -111,6 +123,7 @@ function renderList() {
     const u = [it.unit, it.pack ? it.pack + " stk" : "", it.price != null ? money(it.price) : ""].filter(Boolean).join(" · ");
     if (u) { const c = document.createElement("span"); c.dir = "ltr"; c.textContent = u; meta.append(c); }
     left.append(nm, meta);
+    if (S.sorting) { row.append(left, moveButtons(it, items)); list.append(row); continue; }
     const q = document.createElement("div"); q.className = "qty";
     const minus = document.createElement("button"); minus.type = "button"; minus.textContent = "−"; minus.setAttribute("aria-label", "أنقص");
     const inp = document.createElement("input"); inp.type = "text"; inp.inputMode = "numeric"; inp.value = v || ""; inp.placeholder = "0";
@@ -126,6 +139,60 @@ function renderList() {
   }
 }
 
+// ---------------------------------------------------------------- arranging the list
+
+function moveButtons(it, items) {
+  const k = itemKey(it), i = items.indexOf(it);
+  const box = document.createElement("div"); box.className = "qty move";
+  const btn = (label, aria, to, off) => {
+    const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.setAttribute("aria-label", aria + ": " + it.name);
+    b.disabled = off; b.onclick = () => moveItem(k, to); box.append(b);
+  };
+  btn("⤒", "إلى أول القائمة", 0, i === 0);
+  btn("▲", "للأعلى", i - 1, i === 0);
+  btn("▼", "للأسفل", i + 1, i === items.length - 1);
+  return box;
+}
+const orderTimers = {};
+function saveOrder(co, order) {
+  S.companies[co] = Object.assign({}, S.companies[co], { order });
+  clearTimeout(orderTimers[co]);
+  orderTimers[co] = setTimeout(() => {
+    setDoc(doc(db, "companies", co), { order }, { merge: true })
+      .catch(e => status("لم يُحفظ الترتيب: " + (e && e.message || e), true))
+      .finally(() => { orderTimers[co] = null; });
+  }, 600);
+}
+function moveItem(k, to) {
+  const keys = sortedItems(S.cur).map(itemKey);
+  const from = keys.indexOf(k);
+  if (from < 0 || to < 0 || to >= keys.length || to === from) return;
+  keys.splice(to, 0, keys.splice(from, 1)[0]);
+  saveOrder(S.cur, keys);
+  renderList();
+  // keep the moved item in view and its button under the finger
+  const rows = $("#list").children, r = rows[to];
+  if (r) { r.scrollIntoView({ block: "nearest" }); r.classList.add("moved"); setTimeout(() => r.classList.remove("moved"), 500); }
+}
+function showSortBar() {
+  $("#sortBar").hidden = !S.sorting;
+  $("#btnSort").setAttribute("aria-pressed", String(S.sorting));
+  $("#btnSort").textContent = S.sorting ? "تم" : "ترتيب";
+  $("#q").disabled = S.sorting;
+  ["#onlyPicked", "#lastOrder", "#clearAll"].forEach(id => { $(id).hidden = S.sorting; });
+}
+$("#btnSort").onclick = () => { S.sorting = !S.sorting; render(); };
+$("#sortReset").onclick = () => {
+  const b = $("#sortReset");
+  if (!b.dataset.armed) {
+    b.dataset.armed = "1"; b.textContent = "اضغط مرة أخرى للتأكيد";
+    setTimeout(() => { if (b.dataset.armed) { delete b.dataset.armed; b.textContent = "رجوع لترتيب الإكسل"; } }, 3000);
+    return;
+  }
+  delete b.dataset.armed; b.textContent = "رجوع لترتيب الإكسل";
+  saveOrder(S.cur, []); renderList();
+};
+
 function renderCount() {
   const lines = orderLines(S.cur);
   const n = lines.length, tot = lines.reduce((a, l) => a + l.qty, 0);
@@ -135,7 +202,7 @@ function renderCount() {
 }
 
 function render() {
-  renderTabs(); renderList(); renderCount(); showTestBar();
+  renderTabs(); showSortBar(); renderList(); renderCount(); showTestBar();
   $("#onlyPicked").setAttribute("aria-pressed", String(S.onlyPicked));
 }
 
@@ -170,7 +237,7 @@ function orderValue(co, lines) {
 }
 
 function orderLines(co) {
-  const items = (S.catalog[co] && S.catalog[co].items) || [];
+  const items = sortedItems(co);   // the message lists the items in the arranged order
   const qty = qtyOf(co);
   return items.filter(it => qty[itemKey(it)] > 0).map(it => ({ code: it.code, name: it.name, qty: qty[itemKey(it)],
     price: it.price ?? null, vat: it.vat ?? null, pfand: it.pfand ?? null }));
@@ -471,7 +538,7 @@ $("#closeSettings").onclick = () => { $("#sheetSettings").hidden = true; };
 $("#saveSettings").onclick = async () => {
   const c = { header: $("#sHeader").value, footer: $("#sFooter").value, whatsapp: $("#sWa").value.replace(/\D/g, ""),
               email: $("#sMail").value.trim(), askDate: $("#sDate").checked };
-  try { await setDoc(doc(db, "companies", S.cur), c); $("#sheetSettings").hidden = true; status("حُفظت إعدادات " + S.cur); }
+  try { await setDoc(doc(db, "companies", S.cur), c, { merge: true }); $("#sheetSettings").hidden = true; status("حُفظت إعدادات " + S.cur); }
   catch (e) { $("#setStatus").textContent = "لم تُحفظ: " + (e && e.message || e); }
 };
 
@@ -531,7 +598,16 @@ async function start() {
     if (first) { first = false; status(""); }
     render();
   }, e => status("تعذّر تحميل الأصناف: " + e.message, true));
-  onSnapshot(collection(db, "companies"), snap => { snap.docs.forEach(d => { S.companies[d.id] = d.data(); }); }, () => {});
+  onSnapshot(collection(db, "companies"), snap => {
+    let moved = false;
+    snap.docs.forEach(d => {
+      if (orderTimers[d.id]) return;   // this device is still saving its own arranging
+      const was = JSON.stringify((S.companies[d.id] || {}).order || []);
+      S.companies[d.id] = d.data();
+      if (JSON.stringify(S.companies[d.id].order || []) !== was) moved = true;
+    });
+    if (moved) render();
+  }, () => {});
   onSnapshot(collection(db, "drafts"), snap => {
     let changed = false;
     snap.docs.forEach(d => {

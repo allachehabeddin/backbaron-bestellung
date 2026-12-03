@@ -74,6 +74,10 @@ button{font:inherit;cursor:pointer}
 .qty{display:flex;align-items:center;gap:4px}
 .qty button{width:36px;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--paper);color:var(--ink);font-size:19px;line-height:1}
 .qty input{width:52px;height:36px;text-align:center;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--ink);font-family:var(--mono);font-size:16px;font-variant-numeric:tabular-nums}
+.sortbar{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:10px;padding:8px 10px;border-radius:10px;background:var(--chip);font-size:13px}
+.qty.move button{font-size:16px}
+.qty.move button:disabled{opacity:.3}
+.row.moved{background:var(--chip)}
 .empty{padding:28px 14px;color:var(--muted);text-align:center}
 .dock{position:fixed;inset-inline:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px))}
 .dock .in{max-width:760px;margin-inline:auto;display:flex;gap:10px;align-items:center}
@@ -156,6 +160,11 @@ pre.msg{margin:0;background:var(--paper);border:1px solid var(--line);border-rad
     <button class="filter" id="lastOrder" type="button">آخر طلب</button>
     <span class="grow"></span>
     <button class="filter" id="clearAll" type="button">تفريغ الكميات</button>
+    <button class="filter" id="btnSort" type="button" aria-pressed="false">ترتيب</button>
+  </div>
+  <div class="sortbar" id="sortBar" hidden>
+    <span>رتّب الأصناف بالأسهم: ⤒ لأول القائمة، ▲ ▼ خطوة خطوة. يُحفظ للجميع، والرسالة تُرسل بنفس الترتيب.</span>
+    <button class="filter" id="sortReset" type="button">رجوع لترتيب الإكسل</button>
   </div>
   <div class="testbar" id="testBar" hidden></div>
   <div class="status" id="status">جارٍ التحميل…</div>
